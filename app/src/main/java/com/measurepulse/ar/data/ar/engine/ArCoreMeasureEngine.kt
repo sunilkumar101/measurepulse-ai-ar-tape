@@ -25,6 +25,7 @@ import com.google.ar.core.Session
 import com.google.ar.core.TrackingState
 import com.measurepulse.ar.data.ar.EngineFrame
 import com.measurepulse.ar.data.ar.EngineKind
+import com.measurepulse.ar.data.ar.HitRanking
 import com.measurepulse.ar.data.ar.HitSource
 import com.measurepulse.ar.data.ar.ScreenPoint
 import com.measurepulse.ar.data.ar.ScreenProjector
@@ -44,8 +45,8 @@ import javax.microedition.khronos.opengles.GL10
 /**
  * Engine A — ARCore plane & depth hit-testing.
  *
- * Every frame the centre of the view is hit-tested; hits are ranked Depth > Plane (inside its polygon)
- * > Feature point with a surface normal. When nothing is hit (blank walls, low texture) the centre ray
+ * Every frame the centre of the view is hit-tested; [HitRanking] picks between depth, planes (inside their
+ * polygon) and feature points with a surface normal. When nothing is hit (blank walls, low texture) the centre ray
  * is intersected with an estimated floor (the lowest tracked upward plane, or camera height below the
  * camera) so measuring never stalls — with a wider accuracy estimate.
  *
@@ -58,6 +59,8 @@ class ArCoreMeasureEngine private constructor(
     private val context: Context,
     private val session: Session,
     @Volatile var fallbackHeightM: Double,
+    /** User calibration: published metres = ARCore metres × this. */
+    @Volatile var worldScale: Double,
 ) : MeasureEngine, GLSurfaceView.Renderer {
 
     override val kind = EngineKind.ARCORE
@@ -104,9 +107,18 @@ class ArCoreMeasureEngine private constructor(
 
     // ---------- Anchors ----------
 
-    override fun anchorPoint(id: Long, position: Vec3) {
+    override fun setTorch(on: Boolean) {
         pendingOps += { s ->
-            runCatching { s.createAnchor(Pose.makeTranslation(position.x.toFloat(), position.y.toFloat(), position.z.toFloat())) }
+            runCatching {
+                s.configure(s.config.apply { flashMode = if (on) Config.FlashMode.TORCH else Config.FlashMode.OFF })
+            }.onFailure { Log.w(TAG, "Torch not available", it) }
+        }
+    }
+
+    override fun anchorPoint(id: Long, position: Vec3) {
+        val raw = position * (1.0 / worldScale)
+        pendingOps += { s ->
+            runCatching { s.createAnchor(Pose.makeTranslation(raw.x.toFloat(), raw.y.toFloat(), raw.z.toFloat())) }
                 .onSuccess { anchors[id] = it }
         }
     }
@@ -172,19 +184,20 @@ class ArCoreMeasureEngine private constructor(
         camera.getViewMatrix(view, 0)
         camera.getProjectionMatrix(proj, 0, 0.05f, 100f)
         val viewProj = FloatArray(16).also { Matrix.multiplyMM(it, 0, proj, 0, view, 0) }
-        val projector = ScreenProjector { p -> projectPoint(viewProj, p, w, h) }
+        val scale = worldScale
+        val projector = ScreenProjector { p -> projectPoint(viewProj, p * (1.0 / scale), w, h) }
         val camPose = camera.pose
         val camPos = Vec3(camPose.tx().toDouble(), camPose.ty().toDouble(), camPose.tz().toDouble())
 
         val anchored = anchors.mapNotNull { (id, a) ->
-            if (a.trackingState == TrackingState.TRACKING) id to a.pose.toVec3() else null
+            if (a.trackingState == TrackingState.TRACKING) id to a.pose.toVec3() * scale else null
         }.toMap()
 
         if (camera.trackingState != TrackingState.TRACKING) {
             _frames.value = EngineFrame(
                 kind, if (camera.trackingState == TrackingState.PAUSED) TrackingStatus.SEARCHING else TrackingStatus.PAUSED,
                 reticle = null, reticleAccuracyM = 0.0, hitSource = HitSource.NONE, up = UP,
-                cameraPosition = camPos, projector = projector, anchoredPositions = anchored,
+                cameraPosition = camPos * scale, projector = projector, anchoredPositions = anchored,
                 hint = "Move the phone slowly to scan the room", timestampMs = SystemClock.uptimeMillis(),
             )
             return
@@ -200,18 +213,20 @@ class ArCoreMeasureEngine private constructor(
             reticle = estimatedFloorHit(camera, camPos)
             source = if (reticle != null) HitSource.ESTIMATED_FLOOR else HitSource.NONE
         }
-        val dist = reticle?.distanceTo(camPos) ?: 0.0
+        val dist = (reticle?.distanceTo(camPos) ?: 0.0) * scale
+        val z = camera.pose.zAxis
         val hasPlanes = session.getAllTrackables(Plane::class.java).any { it.trackingState == TrackingState.TRACKING && it.subsumedBy == null }
 
         _frames.value = EngineFrame(
             kind = kind,
             status = TrackingStatus.TRACKING,
-            reticle = reticle,
+            reticle = reticle?.times(scale),
             reticleAccuracyM = accuracyFor(source, dist),
             hitSource = source,
             up = UP,
-            cameraPosition = camPos,
+            cameraPosition = camPos * scale,
             projector = projector,
+            forward = Vec3(-z[0].toDouble(), -z[1].toDouble(), -z[2].toDouble()),
             anchoredPositions = anchored,
             hint = when {
                 !hasPlanes -> "Move slowly to detect surfaces"
@@ -224,18 +239,16 @@ class ArCoreMeasureEngine private constructor(
     }
 
     private fun bestHit(hits: List<HitResult>): Pair<HitResult, HitSource>? {
-        var best: Pair<HitResult, HitSource>? = null
-        var bestRank = -1
-        for (hit in hits) {
-            val (rank, source) = when (val t = hit.trackable) {
-                is DepthPoint -> if (t.trackingState == TrackingState.TRACKING) 3 to HitSource.DEPTH else continue
-                is Plane -> if (t.trackingState == TrackingState.TRACKING && t.isPoseInPolygon(hit.hitPose)) 2 to HitSource.PLANE else continue
-                is Point -> if (t.trackingState == TrackingState.TRACKING && t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL) 1 to HitSource.FEATURE else continue
-                else -> continue
+        val usable = hits.mapNotNull { hit ->
+            val source = when (val t = hit.trackable) {
+                is DepthPoint -> if (t.trackingState == TrackingState.TRACKING) HitSource.DEPTH else null
+                is Plane -> if (t.trackingState == TrackingState.TRACKING && t.isPoseInPolygon(hit.hitPose)) HitSource.PLANE else null
+                is Point -> if (t.trackingState == TrackingState.TRACKING && t.orientationMode == Point.OrientationMode.ESTIMATED_SURFACE_NORMAL) HitSource.FEATURE else null
+                else -> null
             }
-            if (rank > bestRank) { best = hit to source; bestRank = rank }
+            source?.let { hit to it }
         }
-        return best
+        return HitRanking.best(usable.map { (hit, source) -> source to hit.distance.toDouble() })?.let { usable[it] }
     }
 
     /** Centre ray vs. the lowest upward-facing plane (or camera height below the camera). */
@@ -243,7 +256,7 @@ class ArCoreMeasureEngine private constructor(
         val floorY = session.getAllTrackables(Plane::class.java)
             .filter { it.trackingState == TrackingState.TRACKING && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING }
             .minOfOrNull { it.centerPose.ty().toDouble() }
-            ?: (camPos.y - fallbackHeightM)
+            ?: (camPos.y - fallbackHeightM / worldScale)
         val z = camera.pose.zAxis
         val forward = Vec3(-z[0].toDouble(), -z[1].toDouble(), -z[2].toDouble())
         val hit = SpatialMath.rayPlane(camPos, forward, Vec3(0.0, floorY, 0.0), UP) ?: return null
@@ -275,7 +288,7 @@ class ArCoreMeasureEngine private constructor(
         val UP = Vec3(0.0, 1.0, 0.0)
 
         /** Starts an ARCore session. Throws if ARCore is missing, outdated or the camera is unavailable. */
-        fun create(context: Context, fallbackHeightM: Double): ArCoreMeasureEngine {
+        fun create(context: Context, fallbackHeightM: Double, worldScale: Double = 1.0): ArCoreMeasureEngine {
             val session = Session(context)
             val config = Config(session).apply {
                 planeFindingMode = Config.PlaneFindingMode.HORIZONTAL_AND_VERTICAL
@@ -284,7 +297,7 @@ class ArCoreMeasureEngine private constructor(
                 if (session.isDepthModeSupported(Config.DepthMode.AUTOMATIC)) depthMode = Config.DepthMode.AUTOMATIC
             }
             session.configure(config)
-            return ArCoreMeasureEngine(context, session, fallbackHeightM)
+            return ArCoreMeasureEngine(context, session, fallbackHeightM, worldScale)
         }
 
         private fun Pose.toVec3() = Vec3(tx().toDouble(), ty().toDouble(), tz().toDouble())

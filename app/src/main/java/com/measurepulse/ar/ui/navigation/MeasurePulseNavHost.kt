@@ -20,7 +20,9 @@ import androidx.navigation.navArgument
 import com.measurepulse.ar.data.UserPreferencesRepository
 import com.measurepulse.ar.ui.components.TwilightGradient
 import com.measurepulse.ar.ui.components.MonetizationHost
-import com.measurepulse.ar.data.local.ScanCategory
+import com.measurepulse.ar.data.local.RoomScanEntity
+import com.measurepulse.ar.data.local.isRoom
+import com.measurepulse.ar.ui.screens.reading.ReadingDetailScreen
 import com.measurepulse.ar.ui.screens.advisor.AiRoomAdvisorScreen
 import com.measurepulse.ar.ui.screens.projects.SavedProjectsScreen
 import com.measurepulse.ar.ui.screens.settings.GlassWidgetsAndProScreen
@@ -53,6 +55,10 @@ object Routes {
     fun aiAdvisor(scanId: Long? = null) = if (scanId == null) AI_ADVISOR_BASE else "ai_advisor?scanId=$scanId"
     const val PROJECTS = "projects"
     const val PRO = "pro"
+    const val READING = "reading/{scanId}"
+
+    /** Rooms open as an editable plan, single readings on their own page. */
+    fun forScan(scan: RoomScanEntity) = if (scan.isRoom) blueprint(scan.id) else "reading/${scan.id}"
 }
 
 @HiltViewModel
@@ -98,7 +104,7 @@ fun MeasurePulseNavHost(startViewModel: StartViewModel = hiltViewModel()) {
         composable(Routes.HOME) {
             HomeScreen(
                 onOpenArTape = { nav.navigate(Routes.AR_TAPE) },
-                onOpenScan = { nav.navigate(Routes.blueprint(it)) },
+                onOpenScan = { nav.navigate(Routes.forScan(it)) },
                 onOpenRangefinder = { nav.navigate(Routes.RANGEFINDER) },
                 onOpenCaliper = { nav.navigate(Routes.CALIPER) },
                 onOpenLevel = { nav.navigate(Routes.LEVEL) },
@@ -123,6 +129,9 @@ fun MeasurePulseNavHost(startViewModel: StartViewModel = hiltViewModel()) {
                 onOpenAdvisor = { nav.navigate(Routes.aiAdvisor(id)) },
             )
         }
+        composable(Routes.READING, arguments = listOf(navArgument("scanId") { type = NavType.LongType })) {
+            ReadingDetailScreen(onBack = { nav.popBackStack() })
+        }
         composable(Routes.RANGEFINDER) { AiRangefinderScreen(onBack = { nav.popBackStack() }) }
         composable(Routes.CALIPER) { FrostedCaliperScreen(onBack = { nav.popBackStack() }) }
         composable(Routes.LEVEL) { FrostedBubbleLevelScreen(onBack = { nav.popBackStack() }) }
@@ -132,16 +141,8 @@ fun MeasurePulseNavHost(startViewModel: StartViewModel = hiltViewModel()) {
         composable(Routes.PROJECTS) {
             SavedProjectsScreen(
                 onBack = { nav.popBackStack() },
-                onOpenScan = { scan ->
-                    nav.navigate(
-                        when (scan.category) {
-                            ScanCategory.LEVEL -> Routes.LEVEL
-                            ScanCategory.CALIPER -> Routes.CALIPER
-                            ScanCategory.RANGEFINDER -> Routes.RANGEFINDER
-                            else -> Routes.blueprint(scan.id)
-                        }
-                    )
-                },
+                onOpenScan = { nav.navigate(Routes.forScan(it)) },
+                onOpenRoom = { nav.navigate(Routes.blueprint(it)) },
                 onNewScan = { nav.navigate(Routes.AR_TAPE) },
                 onHome = { nav.popBackStack(Routes.HOME, inclusive = false) },
                 onAi = { nav.navigate(Routes.aiAdvisor()) },

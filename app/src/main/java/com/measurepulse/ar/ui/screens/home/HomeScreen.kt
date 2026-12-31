@@ -68,8 +68,9 @@ import coil3.compose.AsyncImage
 import com.measurepulse.ar.data.ArSupport
 import com.measurepulse.ar.data.local.RoomScanEntity
 import com.measurepulse.ar.data.local.ScanCategory
+import com.measurepulse.ar.data.local.isRoom
+import com.measurepulse.ar.ui.screens.readingValue
 import com.measurepulse.ar.domain.math.DimensionFormatter
-import com.measurepulse.ar.domain.math.LengthUnit
 import com.measurepulse.ar.domain.math.FractionPrecision
 import com.measurepulse.ar.domain.math.UnitSystem
 import com.measurepulse.ar.ui.components.StatusBarScrim
@@ -99,7 +100,7 @@ import com.measurepulse.ar.ui.theme.MpType
 @Composable
 fun HomeScreen(
     onOpenArTape: () -> Unit,
-    onOpenScan: (Long) -> Unit,
+    onOpenScan: (RoomScanEntity) -> Unit,
     onOpenRangefinder: () -> Unit,
     onOpenCaliper: () -> Unit,
     onOpenLevel: () -> Unit,
@@ -163,7 +164,7 @@ fun HomeScreen(
                         scan = featured,
                         system = state.unitSystem,
                         precision = state.precision,
-                        onOpen = { onOpenScan(featured.id) },
+                        onOpen = { onOpenScan(featured) },
                         onFavorite = { viewModel.toggleFavorite(featured.id) },
                         modifier = Modifier.padding(horizontal = 20.dp),
                     )
@@ -192,7 +193,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         items(state.recent, key = { it.id }) { scan ->
-                            RecentScanCard(scan, state.unitSystem, state.precision, onOpen = { onOpenScan(scan.id) })
+                            RecentScanCard(scan, state.unitSystem, state.precision, onOpen = { onOpenScan(scan) })
                         }
                     }
                     Spacer(Modifier.height(26.dp))
@@ -214,7 +215,7 @@ fun HomeScreen(
                 Column(Modifier.padding(horizontal = 20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         ToolTile(Icons.Rounded.Straighten, "Live AR Tape", "Point-to-point 3D", MpColors.ElectricLime, onOpenArTape, Modifier.weight(1f))
-                        ToolTile(Icons.Rounded.Architecture, "Room Blueprint", "2D CAD + PDF", MpColors.Cyan, { state.featured?.let { onOpenScan(it.id) } ?: onOpenArTape() }, Modifier.weight(1f))
+                        ToolTile(Icons.Rounded.Architecture, "Room Blueprint", "2D CAD + PDF", MpColors.Cyan, { state.latestRoom?.let(onOpenScan) ?: onOpenArTape() }, Modifier.weight(1f))
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         ToolTile(Icons.Rounded.Landscape, "Rangefinder", "Height & distance", MpColors.OrbPink, onOpenRangefinder, Modifier.weight(1f))
@@ -296,7 +297,8 @@ private fun HomeHeader(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 val (label, dot) = when (arSupport) {
                     ArSupport.CHECKING -> "Checking sensors" to MpColors.TextMuted
-                    ArSupport.SUPPORTED, ArSupport.SUPPORTED_NEEDS_INSTALL -> "ARCore Depth Ready" to MpColors.ElectricLime
+                    ArSupport.SUPPORTED -> "ARCore Depth Ready" to MpColors.ElectricLime
+                    ArSupport.SUPPORTED_NEEDS_INSTALL -> "AR needs setup" to MpColors.Star
                     ArSupport.UNSUPPORTED -> "Gyro Sensor Mode" to MpColors.Cyan
                 }
                 StatusDot(color = dot, size = 6.dp)
@@ -390,6 +392,7 @@ private val ScanCategory.label: String
     get() = when (this) {
         ScanCategory.AR_TAPE -> "3D AR"
         ScanCategory.FLOORPLAN -> "Floorplan"
+        ScanCategory.MEASUREMENT -> "Measurement"
         ScanCategory.LEVEL -> "Level"
         ScanCategory.CALIPER -> "Caliper"
         ScanCategory.RANGEFINDER -> "Rangefinder"
@@ -399,6 +402,7 @@ private val ScanCategory.icon: ImageVector
     get() = when (this) {
         ScanCategory.AR_TAPE -> Icons.Rounded.ViewInAr
         ScanCategory.FLOORPLAN -> Icons.Rounded.Architecture
+        ScanCategory.MEASUREMENT -> Icons.Rounded.Straighten
         ScanCategory.LEVEL -> Icons.Rounded.GridOn
         ScanCategory.CALIPER -> Icons.Rounded.SquareFoot
         ScanCategory.RANGEFINDER -> Icons.Rounded.Landscape
@@ -414,28 +418,17 @@ private fun RoomScanEntity.secondaryLine(system: UnitSystem, precision: Fraction
 /** Saved tool readings (caliper, level, rangefinder) have no floor footprint. */
 private val RoomScanEntity.hasFootprint get() = widthM > 0.0 && lengthM > 0.0
 
-/** Width × length for rooms; the tool's own reading for saved tool readings. */
+/** Width × length for rooms; the reading itself for everything else. */
 private fun footprint(scan: RoomScanEntity, system: UnitSystem, precision: FractionPrecision) =
-    if (scan.hasFootprint) "${DimensionFormatter.formatLength(scan.widthM, system, precision)} × ${DimensionFormatter.formatLength(scan.lengthM, system, precision)}"
-    else when (scan.category) {
-        ScanCategory.CALIPER -> "Length ${caliperLength(scan.widthM, system)}"
-        ScanCategory.RANGEFINDER -> "Height ${DimensionFormatter.formatLength(scan.ceilingM, system, precision)}"
-        else -> scan.title
-    }
-
-/** Caliper readings are small: mm (metric) or decimal inches (imperial) read better than 0.02 m. */
-private fun caliperLength(meters: Double, system: UnitSystem) =
-    DimensionFormatter.formatLength(meters, if (system == UnitSystem.METRIC) LengthUnit.MILLIMETERS else LengthUnit.INCHES)
+    if (scan.hasFootprint) DimensionFormatter.formatLength(scan.widthM, system, precision) + " × " + DimensionFormatter.formatLength(scan.lengthM, system, precision)
+    else scan.readingValue(system, precision)
 
 /** Value shown in the lime pill: area for rooms, the reading itself for tools. */
 private fun headline(scan: RoomScanEntity, system: UnitSystem, precision: FractionPrecision) =
-    if (scan.hasFootprint) DimensionFormatter.formatArea(scan.areaSqM, system)
-    else when (scan.category) {
-        ScanCategory.CALIPER -> caliperLength(scan.widthM, system)
-        ScanCategory.RANGEFINDER -> "↕ " + DimensionFormatter.formatLength(scan.ceilingM, system, precision)
-        ScanCategory.LEVEL -> scan.detail?.takeIf { it.length <= 14 } ?: "Level"
-        else -> DimensionFormatter.formatArea(scan.areaSqM, system)
-    }
+    if (scan.isRoom) DimensionFormatter.formatArea(scan.areaSqM, system) else scan.readingValue(system, precision)
+
+/** Samples say so on the card, so nobody takes them for their own measurements. */
+private val RoomScanEntity.badge: String get() = if (isSample) "Sample" else category.label
 
 @Composable
 private fun FeaturedScanCard(
@@ -469,7 +462,7 @@ private fun FeaturedScanCard(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     GlassPill(
-                        scan.category.label, icon = scan.category.icon, iconTint = MpColors.Cyan,
+                        scan.badge, icon = scan.category.icon, iconTint = MpColors.Cyan,
                         textStyle = MpType.Chip.copy(fontSize = 12.sp, fontWeight = FontWeight.Bold),
                         contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
                     )
@@ -559,7 +552,7 @@ private fun RecentScanCard(
                     modifier = Modifier.align(Alignment.TopStart).padding(10.dp),
                 )
                 GlassPill(
-                    scan.category.label,
+                    scan.badge,
                     textStyle = MpType.MetricSmall.copy(fontSize = 10.sp),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                     modifier = Modifier.align(Alignment.TopEnd).padding(10.dp),

@@ -22,7 +22,7 @@ data class BoxFit(
 data class RoomMetrics(val perimeterM: Double, val areaSqM: Double, val wallCount: Int, val closed: Boolean)
 
 /**
- * Pure, immutable measurement state for all four modes. The UI/ViewModel replaces it on every action;
+ * Pure, immutable measurement state for every mode. The UI/ViewModel replaces it on every action;
  * geometry is derived on demand from the points + the live reticle.
  */
 data class MeasurementSession(
@@ -33,7 +33,8 @@ data class MeasurementSession(
 ) {
     val canAddPoint: Boolean
         get() = when (mode) {
-            MeasureMode.SINGLE_LINE -> true
+            MeasureMode.SINGLE_LINE, MeasureMode.PATH -> true
+            MeasureMode.HEIGHT -> points.size < 2
             MeasureMode.ROOM_CHAIN -> !roomClosed
             MeasureMode.BOX_FIT -> points.size < 2
             MeasureMode.ANGLE -> points.size < 3
@@ -83,7 +84,11 @@ data class MeasurementSession(
                 if (roomClosed && ps.size >= 3) out += seg(ps.last(), ps.first())
                 else if (ps.isNotEmpty()) live(ps.last())?.let { out += it }
             }
-            MeasureMode.BOX_FIT -> {
+            MeasureMode.PATH -> {
+                for (i in 0 until ps.size - 1) out += seg(ps[i], ps[i + 1])
+                if (ps.isNotEmpty()) live(ps.last())?.let { out += it }
+            }
+            MeasureMode.BOX_FIT, MeasureMode.HEIGHT -> {
                 if (ps.size >= 2) out += seg(ps[0], ps[1]) else if (ps.size == 1) live(ps[0])?.let { out += it }
             }
             MeasureMode.ANGLE -> {
@@ -102,6 +107,34 @@ data class MeasurementSession(
         // Arms shorter than 2 cm are hand jitter, not a real angle.
         if (points[0].position.distanceTo(vertex) < MIN_ARM_M || third.distanceTo(vertex) < MIN_ARM_M) return null
         return SpatialMath.angleDeg(points[0].position, vertex, third)
+    }
+
+    /** The base point of a height being measured (bottom marked, top not yet). */
+    val heightBase: MeasurePoint? get() = if (mode == MeasureMode.HEIGHT && points.size == 1) points[0] else null
+
+    /** The finished measurement that can be saved, or null while it is still being taken. */
+    fun reading(): ArReading? {
+        fun span(i: Int) = ArReading(
+            mode, lengthM = points[i].position.distanceTo(points[i + 1].position),
+            accuracyM = combine(points[i].accuracyM, points[i + 1].accuracyM),
+        )
+        return when (mode) {
+            // An open second line does not hide the one that was just finished.
+            MeasureMode.SINGLE_LINE -> if (points.size >= 2) span(points.size / 2 * 2 - 2) else null
+            MeasureMode.HEIGHT, MeasureMode.BOX_FIT -> if (points.size >= 2) span(0) else null
+            MeasureMode.PATH -> {
+                if (points.size < 2) return null
+                val ps = points.map { it.position }
+                ArReading(
+                    mode, lengthM = SpatialMath.pathLength(ps, closed = false),
+                    areaSqM = SpatialMath.flatArea(ps),
+                    accuracyM = sqrt(segments(null, 0.0).sumOf { it.accuracyM * it.accuracyM }),
+                )
+            }
+            MeasureMode.ANGLE -> if (points.size < 3) null else angleDeg(null)?.let { ArReading(mode, angleDeg = it) }
+            // Rooms are saved as floor plans instead.
+            MeasureMode.ROOM_CHAIN -> null
+        }
     }
 
     /** ANGLE mode vertex (for label placement). */

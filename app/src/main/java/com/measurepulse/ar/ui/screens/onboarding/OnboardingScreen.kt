@@ -200,7 +200,8 @@ private fun BrandHeader(arSupport: ArSupport, modifier: Modifier = Modifier) {
         Spacer(Modifier.weight(1f).widthIn(min = 10.dp))
         val (label, dot) = when (arSupport) {
             ArSupport.CHECKING -> "Checking AR" to MpColors.TextMuted
-            ArSupport.SUPPORTED, ArSupport.SUPPORTED_NEEDS_INSTALL -> "AR Ready" to MpColors.ElectricLime
+            ArSupport.SUPPORTED -> "AR Ready" to MpColors.ElectricLime
+            ArSupport.SUPPORTED_NEEDS_INSTALL -> "AR Setup" to MpColors.Star
             ArSupport.UNSUPPORTED -> "Sensor Mode" to MpColors.Cyan
         }
         Row(

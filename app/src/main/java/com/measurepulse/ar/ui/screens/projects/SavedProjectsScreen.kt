@@ -28,7 +28,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FolderOpen
@@ -68,6 +70,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import com.measurepulse.ar.data.local.RoomScanEntity
 import com.measurepulse.ar.data.local.ScanCategory
+import com.measurepulse.ar.data.local.isRoom
+import com.measurepulse.ar.ui.components.GlassDialog
+import com.measurepulse.ar.ui.components.RenameDialog
+import com.measurepulse.ar.ui.components.TypedRoomDialog
+import com.measurepulse.ar.ui.screens.readingValue
 import com.measurepulse.ar.domain.math.DimensionFormatter
 import com.measurepulse.ar.domain.math.FractionPrecision
 import com.measurepulse.ar.domain.math.UnitSystem
@@ -100,6 +107,7 @@ import java.util.Locale
 fun SavedProjectsScreen(
     onBack: () -> Unit,
     onOpenScan: (RoomScanEntity) -> Unit,
+    onOpenRoom: (Long) -> Unit,
     onNewScan: () -> Unit,
     onHome: () -> Unit,
     onAi: () -> Unit,
@@ -117,12 +125,17 @@ fun SavedProjectsScreen(
     var searching by remember { mutableStateOf(false) }
     var toast by remember { mutableStateOf<String?>(null) }
     var confirmDelete by remember { mutableStateOf<RoomScanEntity?>(null) }
+    var renaming by remember { mutableStateOf<RoomScanEntity?>(null) }
+    var choosingNew by remember { mutableStateOf(false) }
+    var typingRoom by remember { mutableStateOf(false) }
+    val hasSamples by viewModel.hasSamples.collectAsStateWithLifecycle()
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { e ->
             when (e) {
                 is ProjectsEvent.Launch -> runCatching { context.startActivity(e.intent) }.onFailure { toast = "No app can open this file" }
                 is ProjectsEvent.Message -> toast = e.text
+                is ProjectsEvent.OpenRoom -> onOpenRoom(e.id)
             }
         }
     }
@@ -147,7 +160,7 @@ fun SavedProjectsScreen(
                     Spacer(Modifier.height(16.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("Saved Spatial\nProjects", style = MpType.HeroItalic.copy(fontSize = 32.sp, lineHeight = 36.sp), modifier = Modifier.weight(1f))
-                        LimeCircleButton(Icons.Rounded.Add, "New scan", onNewScan, size = 52.dp)
+                        LimeCircleButton(Icons.Rounded.Add, "New project", { choosingNew = true }, size = 52.dp)
                         Spacer(Modifier.width(10.dp))
                         GlassCircleButton(if (searching) Icons.Rounded.Close else Icons.Rounded.Search, if (searching) "Close search" else "Search projects", {
                             if (searching) viewModel.setQuery("")
@@ -157,7 +170,7 @@ fun SavedProjectsScreen(
                     Spacer(Modifier.height(6.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         StatusDot(size = 6.dp); Spacer(Modifier.width(8.dp))
-                        Text("STORED ON THIS DEVICE · ${pdfs.size} PDF${if (pdfs.size == 1) "" else "S"}", style = MpType.LabelSpatial.copy(fontSize = 10.5.sp), color = MpColors.IceWhite.copy(alpha = 0.8f))
+                        Text("STORED ON THIS DEVICE · ${pdfs.size} FILE${if (pdfs.size == 1) "" else "S"}", style = MpType.LabelSpatial.copy(fontSize = 10.5.sp), color = MpColors.IceWhite.copy(alpha = 0.8f))
                     }
                     if (searching) {
                         Spacer(Modifier.height(12.dp))
@@ -186,14 +199,24 @@ fun SavedProjectsScreen(
                 }
             }
             if (filter == ProjectFilter.PDFS) {
-                if (pdfs.isEmpty()) item(key = "nopdf") { EmptyCard("No PDFs yet", "Export a blueprint or a shopping list and it will appear here.") }
+                if (pdfs.isEmpty()) item(key = "nopdf") { EmptyCard("No files yet", "Export a plan or a shopping list and it will appear here.") }
                 items(pdfs, key = { it.absolutePath }) { f -> PdfRow(f, { viewModel.openPdf(f) }, { viewModel.sharePdf(f) }, { viewModel.deletePdf(f) }) }
             } else {
                 if (scans.isEmpty()) item(key = "noscan") { EmptyCard(if (query.isBlank()) "Nothing here yet" else "No matches for “$query”", "Measure a room with the AR tape or save a tool reading.") }
+                if (hasSamples && query.isBlank()) item(key = "samples") {
+                    SmokedFrostedGlassCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp)) {
+                        Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text("Projects marked SAMPLE are examples, not your measurements.", style = MpType.Body.copy(fontSize = 13.sp), color = MpColors.IceWhite, modifier = Modifier.weight(1f))
+                            Spacer(Modifier.width(10.dp))
+                            GlassPill("Remove", onClick = viewModel::removeSamples)
+                        }
+                    }
+                }
                 items(scans, key = { it.id }) { s ->
                     ProjectCard(
                         s, prefs.unitSystem, exporting = busyId == s.id,
-                        onOpen = { onOpenScan(s) }, onExport = { viewModel.exportBlueprint(s) }, onDelete = { confirmDelete = s },
+                        onOpen = { onOpenScan(s) }, onExport = { if (s.isRoom) viewModel.exportBlueprint(s) else viewModel.shareReading(s) },
+                        onRename = { renaming = s }, onDelete = { confirmDelete = s },
                     )
                 }
             }
@@ -215,12 +238,22 @@ fun SavedProjectsScreen(
         }
     }
 
+    renaming?.let { s -> RenameDialog(s.title, onDismiss = { renaming = null }) { viewModel.rename(s, it); renaming = null } }
+    if (typingRoom) TypedRoomDialog(prefs.unitSystem, prefs.ceilingM, onDismiss = { typingRoom = false }) { name, w, l, h ->
+        typingRoom = false
+        viewModel.createTypedRoom(name, w, l, h)
+    }
+    if (choosingNew) GlassDialog("New project", onDismiss = { choosingNew = false }) {
+        ElectricLimePill("Scan with the camera", icon = Icons.Rounded.CameraAlt, glow = false, modifier = Modifier.fillMaxWidth(), onClick = { choosingNew = false; onNewScan() })
+        GlassPill("Type the room size", icon = Icons.Rounded.Edit, modifier = Modifier.fillMaxWidth(), onClick = { choosingNew = false; typingRoom = true })
+    }
+
     confirmDelete?.let { s ->
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             containerColor = MpColors.TwilightHorizon,
             title = { Text("Delete project?", style = MpType.CardTitle) },
-            text = { Text("“${s.title}” will be removed from this device. Exported PDFs are kept.", style = MpType.Body) },
+            text = { Text("“${s.title}” will be removed from this device. Exported files are kept.", style = MpType.Body) },
             confirmButton = { TextButton(onClick = { viewModel.delete(s); confirmDelete = null }) { Text("Delete", color = MpColors.Alert, style = MpType.Chip) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text("Cancel", color = MpColors.TextPrimary, style = MpType.Chip) } },
         )
@@ -231,13 +264,14 @@ private val ScanCategory.badge: String
     get() = when (this) {
         ScanCategory.FLOORPLAN -> "2D BLUEPRINT"
         ScanCategory.AR_TAPE -> "AR FIT CHECK"
+        ScanCategory.MEASUREMENT -> "MEASUREMENT"
         ScanCategory.LEVEL -> "LEVEL READING"
         ScanCategory.CALIPER -> "CALIPER"
         ScanCategory.RANGEFINDER -> "RANGEFINDER"
     }
 
 @Composable
-private fun ProjectCard(s: RoomScanEntity, sys: UnitSystem, exporting: Boolean, onOpen: () -> Unit, onExport: () -> Unit, onDelete: () -> Unit) {
+private fun ProjectCard(s: RoomScanEntity, sys: UnitSystem, exporting: Boolean, onOpen: () -> Unit, onExport: () -> Unit, onRename: () -> Unit, onDelete: () -> Unit) {
     SmokedFrostedGlassCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(28.dp), onClick = onOpen, onClickLabel = "Open ${s.title}") {
         Column {
             Box(Modifier.fillMaxWidth().height(200.dp)) {
@@ -248,7 +282,7 @@ private fun ProjectCard(s: RoomScanEntity, sys: UnitSystem, exporting: Boolean, 
                     textStyle = MpType.MetricSmall.copy(fontSize = 11.sp), contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
                     modifier = Modifier.align(Alignment.TopStart).padding(12.dp),
                 )
-                ElectricLimePill(s.category.badge, glow = false, textStyle = MpType.MetricSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
+                ElectricLimePill(if (s.isSample) "SAMPLE" else s.category.badge, glow = false, textStyle = MpType.MetricSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp), modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp))
             }
             Column(Modifier.padding(start = 18.dp, end = 18.dp, top = 14.dp, bottom = 14.dp)) {
@@ -261,18 +295,19 @@ private fun ProjectCard(s: RoomScanEntity, sys: UnitSystem, exporting: Boolean, 
                         )
                     }
                     Spacer(Modifier.width(10.dp))
+                    GlassCircleButton(Icons.Rounded.Edit, "Rename ${s.title}", onRename, size = 40.dp)
                     GlassCircleButton(Icons.Rounded.NorthEast, "Open project", onOpen, size = 44.dp)
                 }
                 Spacer(Modifier.height(10.dp))
                 Box(Modifier.fillMaxWidth().height(1.dp).background(MpColors.Divider))
                 Spacer(Modifier.height(10.dp))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    val isRoom = s.category == ScanCategory.FLOORPLAN || s.category == ScanCategory.AR_TAPE
-                    Stat(if (isRoom) DimensionFormatter.formatArea(s.areaSqM, sys) else s.qualityLabel.substringAfter(' ', s.qualityLabel), if (isRoom) "Area" else "Accuracy", Modifier.weight(1f))
+                    val isRoom = s.isRoom
+                    Stat(if (isRoom) DimensionFormatter.formatArea(s.areaSqM, sys) else s.readingValue(sys, FractionPrecision.EIGHTH), if (isRoom) "Area" else "Reading", Modifier.weight(1f))
                     if (isRoom) Stat(DimensionFormatter.formatLength(s.ceilingM, sys, FractionPrecision.EIGHTH), "Ceiling", Modifier.weight(1f))
                     Text(s.qualityLabel, style = MpType.MetricSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold), color = MpColors.ElectricLime,
                         maxLines = 2, modifier = Modifier.weight(1f))
-                    GlassCircleButton(Icons.Rounded.Download, if (exporting) "Exporting PDF" else "Export PDF", onExport, size = 40.dp, iconTint = if (exporting) MpColors.TextMuted else MpColors.TextPrimary)
+                    GlassCircleButton(if (isRoom) Icons.Rounded.Download else Icons.Rounded.Share, if (!isRoom) "Share reading" else if (exporting) "Exporting PDF" else "Export PDF", onExport, size = 40.dp, iconTint = if (exporting) MpColors.TextMuted else MpColors.TextPrimary)
                     GlassCircleButton(Icons.Rounded.DeleteOutline, "Delete project", onDelete, size = 40.dp, iconTint = MpColors.Alert)
                 }
             }
@@ -293,10 +328,11 @@ private fun Stat(value: String, label: String, modifier: Modifier) {
 
 @Composable
 private fun PdfRow(f: File, onOpen: () -> Unit, onShare: () -> Unit, onDelete: () -> Unit) {
-    SmokedFrostedGlassCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), onClick = onOpen, onClickLabel = "Open PDF") {
+    SmokedFrostedGlassCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), onClick = onOpen, onClickLabel = "Open file") {
         Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(44.dp).clip(RoundedCornerShape(12.dp)).background(MpColors.ElectricLime), contentAlignment = Alignment.Center) {
-                Icon(Icons.Rounded.PictureAsPdf, null, tint = MpColors.Ink, modifier = Modifier.size(24.dp))
+                if (f.extension.equals("pdf", true)) Icon(Icons.Rounded.PictureAsPdf, null, tint = MpColors.Ink, modifier = Modifier.size(24.dp))
+                else Text(f.extension.uppercase(), style = MpType.MetricSmall.copy(fontSize = 12.sp, fontWeight = FontWeight.Black), color = MpColors.Ink)
             }
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
@@ -306,8 +342,8 @@ private fun PdfRow(f: File, onOpen: () -> Unit, onShare: () -> Unit, onDelete: (
                     style = MpType.MetricSmall.copy(fontSize = 11.sp), color = MpColors.IceWhite.copy(alpha = 0.75f),
                 )
             }
-            GlassCircleButton(Icons.Rounded.Share, "Share PDF", onShare, size = 40.dp)
-            GlassCircleButton(Icons.Rounded.DeleteOutline, "Delete PDF", onDelete, size = 40.dp, iconTint = MpColors.Alert)
+            GlassCircleButton(Icons.Rounded.Share, "Share file", onShare, size = 40.dp)
+            GlassCircleButton(Icons.Rounded.DeleteOutline, "Delete file", onDelete, size = 40.dp, iconTint = MpColors.Alert)
         }
     }
 }

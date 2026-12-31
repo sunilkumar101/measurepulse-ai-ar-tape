@@ -2,7 +2,9 @@ package com.measurepulse.ar.data.ar
 
 enum class MeasureMode(val label: String) {
     SINGLE_LINE("Single Line"),
+    HEIGHT("Height"),
     ROOM_CHAIN("Room Chain"),
+    PATH("Path & Area"),
     BOX_FIT("3D Box Fit"),
     ANGLE("Angle °"),
 }
@@ -19,6 +21,8 @@ enum class HitSource(val label: String) {
     FEATURE("Feature"),
     ESTIMATED_FLOOR("Est. floor"),
     GYRO_FLOOR("Gyro floor"),
+    /** Height mode: the aim line crossed with the upright line above the marked base. */
+    UPRIGHT("Upright"),
     NONE("—"),
 }
 
@@ -38,6 +42,8 @@ data class EngineFrame(
     val up: Vec3,
     val cameraPosition: Vec3,
     val projector: ScreenProjector,
+    /** Direction the centre of the view points in (world frame). ZERO when unknown. */
+    val forward: Vec3 = Vec3.ZERO,
     /** Latest positions of ARCore anchors (they drift-correct over time). Empty for the sensor engine. */
     val anchoredPositions: Map<Long, Vec3> = emptyMap(),
     val hint: String? = null,

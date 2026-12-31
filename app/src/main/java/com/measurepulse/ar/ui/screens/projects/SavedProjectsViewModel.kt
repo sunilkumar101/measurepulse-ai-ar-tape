@@ -17,6 +17,7 @@ import com.measurepulse.ar.data.monetization.ExportGate
 import com.measurepulse.ar.data.monetization.ExportKind
 import com.measurepulse.ar.domain.math.FractionPrecision
 import com.measurepulse.ar.domain.math.UnitSystem
+import com.measurepulse.ar.ui.screens.shareText
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Dispatchers
@@ -38,13 +39,15 @@ enum class ProjectFilter(val label: String, val categories: Set<ScanCategory>?) 
     ALL("All Scans", null),
     FLOORPLANS("Floorplans", setOf(ScanCategory.FLOORPLAN)),
     FIT_CHECKS("AR Fit Checks", setOf(ScanCategory.AR_TAPE)),
+    MEASUREMENTS("Measurements", setOf(ScanCategory.MEASUREMENT)),
     TOOLS("Tool Readings", setOf(ScanCategory.LEVEL, ScanCategory.CALIPER, ScanCategory.RANGEFINDER)),
-    PDFS("Material PDFs", emptySet()),
+    PDFS("Files", emptySet()),
 }
 
 sealed interface ProjectsEvent {
     data class Launch(val intent: Intent) : ProjectsEvent
     data class Message(val text: String) : ProjectsEvent
+    data class OpenRoom(val id: Long) : ProjectsEvent
 }
 
 @HiltViewModel
@@ -71,11 +74,13 @@ class SavedProjectsViewModel @Inject constructor(
 
     val allCount: StateFlow<Int> = repo.observeScans().map { it.size }.stateIn(viewModelScope, SharingStarted.Eagerly, 0)
 
+    val hasSamples: StateFlow<Boolean> = repo.observeScans().map { all -> all.any { it.isSample } }.stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
     val scans: StateFlow<List<RoomScanEntity>> = combine(repo.observeScans(), _filter, _query) { all, f, q ->
         all.filter { s ->
             (f.categories == null || s.category in f.categories) &&
                 (q.isBlank() || s.title.contains(q, ignoreCase = true) || (s.detail?.contains(q, ignoreCase = true) == true))
-        }.sortedByDescending { it.createdAt }
+        }.sortedWith(compareBy<RoomScanEntity> { it.isSample }.thenByDescending { it.createdAt })
     }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     private val _events = Channel<ProjectsEvent>(Channel.BUFFERED)
@@ -111,6 +116,23 @@ class SavedProjectsViewModel @Inject constructor(
     fun delete(scan: RoomScanEntity) = viewModelScope.launch {
         repo.delete(scan.id)
         _events.send(ProjectsEvent.Message("Deleted “${scan.title}”"))
+    }
+
+    fun rename(scan: RoomScanEntity, title: String) = viewModelScope.launch { repo.rename(scan.id, title) }
+
+    fun removeSamples() = viewModelScope.launch {
+        repo.deleteSamples()
+        _events.send(ProjectsEvent.Message("Samples removed"))
+    }
+
+    fun createTypedRoom(name: String, widthM: Double, lengthM: Double, ceilingM: Double) = viewModelScope.launch {
+        _events.send(ProjectsEvent.OpenRoom(repo.createTypedRoom(name, widthM, lengthM, ceilingM)))
+    }
+
+    fun shareReading(scan: RoomScanEntity) = viewModelScope.launch {
+        val p = prefs.value
+        val photo = File(scan.imageKey).takeIf { it.isAbsolute }
+        _events.send(ProjectsEvent.Launch(ExportLibrary.shareReading(context, scan.shareText(p.unitSystem, p.fractionPrecision), photo)))
     }
 
     fun sharePdf(file: File) = viewModelScope.launch { _events.send(ProjectsEvent.Launch(ExportLibrary.shareIntent(context, file))) }

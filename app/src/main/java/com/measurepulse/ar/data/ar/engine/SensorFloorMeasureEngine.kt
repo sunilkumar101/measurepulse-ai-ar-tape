@@ -10,6 +10,7 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.os.SystemClock
 import android.util.Log
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.Preview
 import androidx.camera.core.resolutionselector.AspectRatioStrategy
@@ -26,6 +27,7 @@ import com.measurepulse.ar.data.ar.HitSource
 import com.measurepulse.ar.data.ar.ScreenProjector
 import com.measurepulse.ar.data.ar.SensorFloorMath
 import com.measurepulse.ar.data.ar.TrackingStatus
+import com.measurepulse.ar.data.ar.Vec3
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -75,6 +77,8 @@ class SensorFloorMeasureEngine(
 
     private var previewView: PreviewView? = null
     private var cameraProvider: ProcessCameraProvider? = null
+    private var camera: Camera? = null
+    private var torchOn = false
     private val vfovDeg: Double = readVerticalFov()
 
     // ---------- Lifecycle ----------
@@ -94,9 +98,15 @@ class SensorFloorMeasureEngine(
                     .build()
                     .also { it.surfaceProvider = view.surfaceProvider }
                 provider.unbindAll()
-                provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview)
+                camera = provider.bindToLifecycle(lifecycleOwner, CameraSelector.DEFAULT_BACK_CAMERA, preview)
+                if (torchOn) setTorch(true)
             }.onFailure { Log.e(TAG, "Camera bind failed", it) }
         }
+    }
+
+    override fun setTorch(on: Boolean) {
+        torchOn = on
+        camera?.takeIf { it.cameraInfo.hasFlashUnit() }?.cameraControl?.enableTorch(on)
     }
 
     fun startSensors() {
@@ -184,6 +194,7 @@ class SensorFloorMeasureEngine(
             up = SensorFloorMath.UP,
             cameraPosition = camera,
             projector = projector,
+            forward = r?.let { SensorFloorMath.cameraForward(it) } ?: Vec3.ZERO,
             hint = hint,
             timestampMs = SystemClock.uptimeMillis(),
         )

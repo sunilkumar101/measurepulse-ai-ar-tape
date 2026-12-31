@@ -1,6 +1,7 @@
 package com.measurepulse.ar
 
 import android.graphics.Color
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
@@ -46,6 +47,8 @@ class MainActivity : ComponentActivity() {
         consent.gather(this) { canRequest -> if (canRequest) ads.initializeIfAllowed() }
     }
 
+    // The method is public in Activity; lint only sees androidx's restricted override of it.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         keyRouter.dispatch(event) || super.dispatchKeyEvent(event)
 

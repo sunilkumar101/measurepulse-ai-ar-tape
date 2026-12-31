@@ -110,7 +110,7 @@ private fun RewardOfferDialog(offer: RewardOffer, onChoice: (OfferChoice) -> Uni
                         onClick = { onChoice(OfferChoice.WATCH_VIDEO) },
                     )
                     GlassPill(
-                        "Go Pro · no ads, unlimited PDFs", icon = Icons.Rounded.WorkspacePremium, iconTint = MpColors.ElectricLime,
+                        "Go Pro · no ads, unlimited exports", icon = Icons.Rounded.WorkspacePremium, iconTint = MpColors.ElectricLime,
                         textStyle = MpType.Chip.copy(fontSize = 14.sp),
                         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 13.dp),
                         modifier = Modifier.fillMaxWidth(),

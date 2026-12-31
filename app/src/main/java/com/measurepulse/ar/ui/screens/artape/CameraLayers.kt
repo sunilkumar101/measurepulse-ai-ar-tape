@@ -62,17 +62,19 @@ fun SensorCameraLayer(
 fun ArCoreCameraLayer(
     controller: SpatialMeasureController,
     cameraHeightM: Double,
+    worldScale: Double,
     onEngine: (MeasureEngine) -> Unit,
     onFailed: () -> Unit,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
-    val engine = remember { runCatching { ArCoreMeasureEngine.create(context, cameraHeightM) }.getOrNull() }
+    val engine = remember { runCatching { ArCoreMeasureEngine.create(context, cameraHeightM, worldScale) }.getOrNull() }
     if (engine == null) {
         LaunchedEffect(Unit) { onFailed() }
         return
     }
     LaunchedEffect(cameraHeightM) { engine.fallbackHeightM = cameraHeightM }
+    LaunchedEffect(worldScale) { engine.worldScale = worldScale }
     val glView = remember { engine.createSurfaceView() }
 
     DisposableEffect(engine, lifecycleOwner) {
