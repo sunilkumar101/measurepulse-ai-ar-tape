@@ -20,6 +20,9 @@ interface MeasureEngine {
     fun removeAnchor(id: Long) {}
     fun clearAnchors() {}
 
+    /** Turns the phone's light on or off. Does nothing on phones without one. */
+    fun setTorch(on: Boolean) {}
+
     /** Grabs the current camera image (same size as the view), delivered on the main thread. */
     fun capture(onResult: (Bitmap?) -> Unit)
 }

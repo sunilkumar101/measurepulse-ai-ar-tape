@@ -16,6 +16,10 @@ enum class ExportKind(val title: String, val body: String) {
         "Unlock this PDF blueprint",
         "Watch a short video to export a scaled A4 blueprint of this room — or go Pro for unlimited exports with no ads.",
     ),
+    CAD_DRAWING(
+        "Unlock this CAD drawing",
+        "Watch a short video to export this room as a DXF file for AutoCAD and other CAD programs — or go Pro for unlimited exports with no ads.",
+    ),
     SHOPPING_LIST(
         "Unlock your shopping list",
         "Watch a short video to export the full renovation & material shopping list — or go Pro for unlimited exports with no ads.",
@@ -68,7 +72,7 @@ class RewardedExportGate @Inject constructor(
                 OfferChoice.WATCH_VIDEO -> {
                     _offer.value = RewardOffer(kind, loadingVideo = true)
                     when (ads.showRewarded()) {
-                        RewardOutcome.EARNED -> { _notices.send("Unlocked — exporting your PDF"); true }
+                        RewardOutcome.EARNED -> { _notices.send("Unlocked — exporting your file"); true }
                         RewardOutcome.DISMISSED -> { _notices.send("Video closed early — export not unlocked"); false }
                         RewardOutcome.UNAVAILABLE -> { _notices.send("No video available right now — this export is on us"); true }
                     }

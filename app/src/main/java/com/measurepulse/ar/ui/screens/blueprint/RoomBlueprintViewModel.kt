@@ -1,5 +1,6 @@
 package com.measurepulse.ar.ui.screens.blueprint
 
+import android.content.Context
 import android.content.Intent
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
@@ -9,6 +10,9 @@ import com.measurepulse.ar.data.RoomScanRepository
 import com.measurepulse.ar.data.UserPreferences
 import com.measurepulse.ar.data.UserPreferencesRepository
 import com.measurepulse.ar.data.export.BlueprintPdfExporter
+import com.measurepulse.ar.data.export.ExportLibrary
+import com.measurepulse.ar.data.export.PlanFileExporter
+import com.measurepulse.ar.data.export.PlanFileType
 import com.measurepulse.ar.data.local.RoomScanEntity
 import com.measurepulse.ar.data.local.toFloorPlan
 import com.measurepulse.ar.data.monetization.ExportGate
@@ -21,6 +25,7 @@ import com.measurepulse.ar.domain.floorplan.PlanPoint
 import com.measurepulse.ar.domain.math.FractionPrecision
 import com.measurepulse.ar.domain.math.UnitSystem
 import dagger.hilt.android.lifecycle.HiltViewModel
+import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
@@ -53,6 +58,8 @@ class RoomBlueprintViewModel @Inject constructor(
     prefsRepo: UserPreferencesRepository,
     private val exporter: BlueprintPdfExporter,
     private val exportGate: ExportGate,
+    private val files: PlanFileExporter,
+    @ApplicationContext private val context: Context,
 ) : ViewModel() {
 
     private val scanId: Long = savedState.get<Long>("scanId") ?: -1L
@@ -178,18 +185,28 @@ class RoomBlueprintViewModel @Inject constructor(
 
     // ---------- Export ----------
 
-    fun exportPdf() {
+    fun exportPdf() = export(ExportKind.BLUEPRINT) { plan, scan ->
+        exporter.shareIntent(exporter.export(plan, BlueprintPdfExporter.Meta(scan.title, scan.qualityLabel, scan.createdAt)))
+    }
+
+    /** The CSV table is free; the CAD drawing is unlocked like the PDF. */
+    fun exportFile(type: PlanFileType) = export(ExportKind.CAD_DRAWING.takeIf { type == PlanFileType.DXF }) { plan, scan ->
+        ExportLibrary.shareIntent(context, files.export(plan, scan.title, type))
+    }
+
+    fun rename(title: String) = viewModelScope.launch { repo.rename(scanId, title) }
+
+    private fun export(kind: ExportKind?, build: suspend (FloorPlan, RoomScanEntity) -> Intent) {
         val plan = _plan.value ?: return
         val scan = _scan.value ?: return
         if (_exporting.value) return
         viewModelScope.launch {
             _exporting.value = true
             try {
-                if (!exportGate.requestPdfExport(ExportKind.BLUEPRINT)) return@launch
-                val file = exporter.export(plan, BlueprintPdfExporter.Meta(scan.title, scan.qualityLabel, scan.createdAt))
-                _events.send(BlueprintEvent.Share(exporter.shareIntent(file)))
+                if (kind != null && !exportGate.requestPdfExport(kind)) return@launch
+                _events.send(BlueprintEvent.Share(build(plan, scan)))
             } catch (t: Throwable) {
-                message("PDF export failed: ${t.message}")
+                message("Export failed: ${t.message}")
             } finally {
                 _exporting.value = false
             }

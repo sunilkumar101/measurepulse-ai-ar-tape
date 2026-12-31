@@ -54,7 +54,7 @@ class GlassWidgetsViewModel @Inject constructor(
         viewModelScope, SharingStarted.Eagerly, UserPreferences(true, UnitSystem.METRIC, FractionPrecision.SIXTEENTH, DEFAULT_CAMERA_HEIGHT_M),
     )
     val latestRoom: StateFlow<RoomScanEntity?> = repo.observeScans()
-        .map { list -> list.filter { it.isRoom }.maxByOrNull { it.createdAt } }
+        .map { list -> list.filter { it.isRoom }.minWithOrNull(compareBy<RoomScanEntity> { it.isSample }.thenByDescending { it.createdAt }) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, null)
 
     private val _messages = Channel<String>(Channel.BUFFERED)

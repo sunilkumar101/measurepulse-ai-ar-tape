@@ -8,16 +8,16 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface RoomScanDao {
-    @Query("SELECT * FROM room_scans ORDER BY isFeatured DESC, createdAt DESC")
+    @Query("SELECT * FROM room_scans ORDER BY isSample ASC, isFeatured DESC, createdAt DESC")
     fun observeAll(): Flow<List<RoomScanEntity>>
 
     @Query("SELECT * FROM room_scans WHERE id = :id")
     fun observeById(id: Long): Flow<RoomScanEntity?>
 
-    @Query("SELECT * FROM room_scans ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT * FROM room_scans ORDER BY isSample ASC, createdAt DESC LIMIT 1")
     suspend fun latest(): RoomScanEntity?
 
-    @Query("SELECT * FROM room_scans WHERE category IN ('FLOORPLAN','AR_TAPE') ORDER BY createdAt DESC LIMIT 1")
+    @Query("SELECT * FROM room_scans WHERE category IN ('FLOORPLAN','AR_TAPE') ORDER BY isSample ASC, createdAt DESC LIMIT 1")
     suspend fun latestRoom(): RoomScanEntity?
 
     @Query("SELECT * FROM room_scans WHERE id = :id")
@@ -37,6 +37,12 @@ interface RoomScanDao {
 
     @Query("UPDATE room_scans SET isFavorite = NOT isFavorite WHERE id = :id")
     suspend fun toggleFavorite(id: Long)
+
+    @Query("UPDATE room_scans SET title = :title WHERE id = :id")
+    suspend fun rename(id: Long, title: String)
+
+    @Query("DELETE FROM room_scans WHERE isSample = 1")
+    suspend fun deleteSamples()
 
     @Query("DELETE FROM room_scans WHERE id = :id")
     suspend fun delete(id: Long)

@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +20,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -43,6 +45,10 @@ import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FlashOff
+import androidx.compose.material.icons.rounded.FlashOn
+import androidx.compose.material.icons.rounded.Height
+import androidx.compose.material.icons.rounded.Timeline
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicOff
 import androidx.compose.material.icons.rounded.Polyline
@@ -88,6 +94,12 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.measurepulse.ar.data.ArSupport
+import com.measurepulse.ar.data.RoomScanRepository
+import com.measurepulse.ar.data.ar.ArReading
+import com.measurepulse.ar.data.ar.TapeCalibration
+import com.measurepulse.ar.ui.components.FinishRoomDialog
+import com.measurepulse.ar.ui.components.LengthDialog
+import com.measurepulse.ar.ui.components.SaveReadingDialog
 import com.measurepulse.ar.data.ar.BoxPresets
 import com.measurepulse.ar.data.ar.EngineKind
 import com.measurepulse.ar.data.ar.MeasureMode
@@ -166,6 +178,14 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
     var flash by remember { mutableStateOf(0) }
     var showHeightDialog by remember { mutableStateOf(false) }
     var showCustomBox by remember { mutableStateOf(false) }
+    var savingReading by remember { mutableStateOf<ArReading?>(null) }
+    var calibrating by remember { mutableStateOf<Double?>(null) }
+    var finishingRoom by remember { mutableStateOf(false) }
+    val torchOn by vm.torchOn.collectAsStateWithLifecycle()
+    val offerArInstall by vm.offerArInstall.collectAsStateWithLifecycle()
+    val activity = LocalActivity.current
+
+    val hasFlash = remember { context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_FLASH) }
 
     // ---- Hardware volume keys lock points ----
     val volumeHandler = remember { { vm.lockPoint(LockSource.VOLUME_KEY) } }
@@ -199,7 +219,11 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
         val engine = engineRef
         if (engine == null) done(null) else engine.capture { cam ->
             val p = currentPrefs
-            val model = buildOverlay(vm.frame.value, vm.session.value, p.unitSystem, p.fractionPrecision) { it }
+            val s = vm.session.value
+            // A finished measurement is saved without the line that still follows the reticle.
+            val finished = s.mode != MeasureMode.BOX_FIT && (s.reading() != null || s.canCloseRoom)
+            val f = vm.frame.value?.let { if (finished) it.copy(reticle = null) else it }
+            val model = buildOverlay(f, s, p.unitSystem, p.fractionPrecision) { it }
             done(cam?.let { composeSnapshot(it, model, textMeasurer, density) })
         }
     }
@@ -216,6 +240,7 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
                     if (e.source != LockSource.BUTTON) toast = if (e.source == LockSource.VOICE) "Point locked by voice" else "Point locked by volume key"
                 }
                 is ArTapeEvent.OpenBlueprint -> onOpenBlueprint(e.scanId)
+                is ArTapeEvent.Launch -> runCatching { context.startActivity(e.intent) }
             }
         }
     }
@@ -224,7 +249,7 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
     Box(Modifier.fillMaxSize().background(Color.Black)) {
         // ---- Camera / engine ----
         when (engineKind) {
-            EngineKind.ARCORE -> ArCoreCameraLayer(vm.controller, prefs.cameraHeightM, { engineRef = it }, vm::onArCoreFailed)
+            EngineKind.ARCORE -> ArCoreCameraLayer(vm.controller, prefs.cameraHeightM, prefs.arScale, { engineRef = it }, vm::onArCoreFailed)
             EngineKind.SENSOR_FLOOR -> SensorCameraLayer(vm.controller, prefs.cameraHeightM) { engineRef = it }
             null -> Text("Starting camera…", style = MpType.Body, modifier = Modifier.align(Alignment.Center))
         }
@@ -248,11 +273,15 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 EngineChip(
                     engineKind = engineKind, cameraHeightM = prefs.cameraHeightM, unitSystem = prefs.unitSystem,
-                    canSwitch = arSupport == ArSupport.SUPPORTED,
-                    onClick = { if (engineKind == EngineKind.SENSOR_FLOOR) showHeightDialog = true else vm.toggleEngine() },
+                    canSwitch = arSupport == ArSupport.SUPPORTED, needsInstall = arSupport == ArSupport.SUPPORTED_NEEDS_INSTALL,
+                    onClick = { if (arSupport == ArSupport.SUPPORTED_NEEDS_INSTALL) vm.askForArInstall() else if (engineKind == EngineKind.SENSOR_FLOOR) showHeightDialog = true else vm.toggleEngine() },
                     onLongClick = vm::toggleEngine,
                 )
                 Spacer(Modifier.weight(1f))
+                if (hasFlash) GlassCircleButton(
+                    if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff, if (torchOn) "Turn light off" else "Turn light on",
+                    { vm.setTorch(!torchOn) }, size = 40.dp, iconTint = if (torchOn) MpColors.ElectricLime else MpColors.TextPrimary,
+                )
                 GlassCircleButton(Icons.Rounded.DeleteSweep, "Clear all points", vm::clear, size = 40.dp)
                 GlassCircleButton(Icons.Rounded.CameraAlt, "Save annotated snapshot", {
                     takeAnnotated { vm.saveSnapshot(it) }
@@ -270,9 +299,13 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
             Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            ModeResultRow(vm, session, prefs.unitSystem, busy, onCloseRoom = {
-                takeAnnotated { vm.closeRoomAndSave(it) }
-            }, onCustomBox = { showCustomBox = true })
+            ModeResultRow(
+                vm, session, prefs.unitSystem, busy,
+                onCloseRoom = { if (vm.roomReady()) finishingRoom = true },
+                onCustomBox = { showCustomBox = true },
+                onSave = { savingReading = it },
+                onCalibrate = { calibrating = it },
+            )
 
             VoicePill(vm, voiceOn, toggleVoice, Modifier.padding(horizontal = 16.dp))
 
@@ -301,6 +334,25 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
         }
     }
 
+    if (offerArInstall) ArInstallDialog(onInstall = { vm.installAr(activity) }, onDecline = vm::declineArInstall)
+    savingReading?.let { r ->
+        SaveReadingDialog(r.summary(prefs.unitSystem, prefs.fractionPrecision), RoomScanRepository.datedTitle(r.defaultName), onDismiss = { savingReading = null }) { name, share ->
+            savingReading = null
+            takeAnnotated { vm.saveReading(name, share, it) }
+        }
+    }
+    calibrating?.let { measured ->
+        LengthDialog(
+            "Calibrate", measured, prefs.unitSystem, onDismiss = { calibrating = null }, confirm = "Calibrate",
+            body = "Measured something you know exactly, like a door or a tape marked at 1 m? Type its real length and later readings will be corrected.",
+            extra = if (engineKind == EngineKind.ARCORE && prefs.arScale != 1.0) ({ GlassPill("Remove current calibration", onClick = { calibrating = null; vm.resetArCalibration() }) }) else null,
+        ) { calibrating = null; vm.calibrate(it) }
+    }
+    if (finishingRoom) FinishRoomDialog(RoomScanRepository.datedTitle("Room"), prefs.ceilingM, prefs.unitSystem, onDismiss = { finishingRoom = false }) { name, ceiling ->
+        finishingRoom = false
+        takeAnnotated { vm.closeRoomAndSave(name, ceiling, it) }
+    }
+
     if (showHeightDialog) {
         CameraHeightDialog(
             current = prefs.cameraHeightM, unitSystem = prefs.unitSystem,
@@ -322,6 +374,8 @@ private fun ArTapeContent(vm: ArTapeViewModel, onBack: () -> Unit, onOpenBluepri
 private val MeasureMode.icon: ImageVector
     get() = when (this) {
         MeasureMode.SINGLE_LINE -> Icons.Rounded.Straighten
+        MeasureMode.HEIGHT -> Icons.Rounded.Height
+        MeasureMode.PATH -> Icons.Rounded.Timeline
         MeasureMode.ROOM_CHAIN -> Icons.Rounded.Polyline
         MeasureMode.BOX_FIT -> Icons.Rounded.ViewInAr
         MeasureMode.ANGLE -> Icons.Rounded.Architecture
@@ -334,6 +388,8 @@ private fun ctaLabel(s: MeasurementSession): String = when {
     s.mode == MeasureMode.ROOM_CHAIN -> "Drop Corner ${s.points.size + 1}"
     s.mode == MeasureMode.BOX_FIT && s.points.isEmpty() -> "Mark Left Side of Space"
     s.mode == MeasureMode.BOX_FIT -> "Mark Right Side of Space"
+    s.mode == MeasureMode.HEIGHT -> if (s.points.isEmpty()) "Mark the Bottom" else "Mark the Top"
+    s.mode == MeasureMode.PATH -> "Drop Point ${s.points.size + 1}"
     s.mode == MeasureMode.ANGLE -> listOf("Drop Arm Point A", "Drop Vertex", "Drop Arm Point C")[s.points.size]
     else -> "Drop Laser Anchor Point"
 }
@@ -410,10 +466,11 @@ private fun EngineChip(
     cameraHeightM: Double,
     unitSystem: UnitSystem,
     canSwitch: Boolean,
+    needsInstall: Boolean,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
 ) {
-    val label = when (engineKind) {
+    val label = if (needsInstall) "GYRO · TAP TO TURN ON AR" else when (engineKind) {
         EngineKind.ARCORE -> "ARCORE DEPTH" + if (canSwitch) " · TAP FOR GYRO" else ""
         EngineKind.SENSOR_FLOOR -> "GYRO · H ${DimensionFormatter.formatLength(cameraHeightM, unitSystem)}"
         null -> "CHECKING AR"
@@ -504,7 +561,10 @@ private fun ModeResultRow(
     busy: Boolean,
     onCloseRoom: () -> Unit,
     onCustomBox: () -> Unit,
+    onSave: (ArReading) -> Unit,
+    onCalibrate: (Double) -> Unit,
 ) {
+    val reading = session.reading()
     when (session.mode) {
         MeasureMode.ROOM_CHAIN -> {
             val frame by vm.frame.collectAsStateWithLifecycle()
@@ -555,6 +615,7 @@ private fun ModeResultRow(
                     }
                 }
                 LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (reading != null) item(key = "save") { SaveReadingPill("Save gap", busy) { onSave(reading) } }
                     items(BoxPresets.all, key = { it.name }) { item ->
                         val selected = session.boxItem.name == item.name
                         if (selected) ElectricLimePill(item.name, glow = false, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp), textStyle = MpType.Chip.copy(fontSize = 12.sp, fontWeight = FontWeight.ExtraBold))
@@ -568,8 +629,31 @@ private fun ModeResultRow(
                 }
             }
         }
+        MeasureMode.HEIGHT -> {
+            val frame by vm.frame.collectAsStateWithLifecycle()
+            val base = session.heightBase
+            val live = if (base != null) frame?.reticle?.distanceTo(base.position) else null
+            ResultRow(
+                when {
+                    reading != null -> "Height " + DimensionFormatter.formatLength(reading.lengthM ?: 0.0, system)
+                    base == null -> "Aim at the floor right below the top"
+                    live == null -> "Raise the phone and aim at the top"
+                    else -> "↕ " + DimensionFormatter.formatLength(live, system)
+                },
+            ) {
+                reading?.lengthM?.takeIf { it in 1.8..6.0 }?.let { h -> ResultAction("Set as ceiling") { vm.useAsCeiling(h) } }
+                if (reading != null) SaveReadingPill("Save", busy) { onSave(reading) }
+            }
+        }
+        MeasureMode.PATH -> ResultRow(
+            when {
+                reading == null -> "Mark points along the edge"
+                reading.areaSqM < ArReading.MIN_AREA_SQM -> "Path " + DimensionFormatter.formatLength(reading.lengthM ?: 0.0, system)
+                else -> DimensionFormatter.formatLength(reading.lengthM ?: 0.0, system) + " · " + DimensionFormatter.formatArea(reading.areaSqM, system)
+            },
+        ) { if (reading != null) SaveReadingPill("Save", busy) { onSave(reading) } }
         MeasureMode.ANGLE -> {
-            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalAlignment = Alignment.CenterVertically) {
                 GlassPill(
                     when (session.points.size) {
                         0 -> "Mark the first arm, then the corner"
@@ -581,11 +665,35 @@ private fun ModeResultRow(
                     },
                     fill = Color(0xCC14162B), textStyle = MpType.Chip.copy(fontSize = 13.sp),
                 )
+                if (reading != null) SaveReadingPill("Save", busy) { onSave(reading) }
             }
         }
-        MeasureMode.SINGLE_LINE -> Unit
+        MeasureMode.SINGLE_LINE -> if (reading != null) ResultRow(null) {
+            reading.lengthM?.takeIf { it >= TapeCalibration.MIN_REFERENCE_M }?.let { m -> ResultAction("Calibrate") { onCalibrate(m) } }
+            SaveReadingPill("Save", busy) { onSave(reading) }
+        }
     }
 }
+
+/** Status on the left (when there is one), actions beside it; wraps on narrow phones. */
+@Composable
+private fun ResultRow(text: String?, actions: @Composable () -> Unit) {
+    FlowRow(
+        Modifier.fillMaxWidth().padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (text != null) GlassPill(text, fill = Color(0xCC14162B), textStyle = MpType.MetricValue.copy(fontSize = 13.sp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp))
+        actions()
+    }
+}
+
+@Composable
+private fun ResultAction(label: String, onClick: () -> Unit) =
+    GlassPill(label, fill = Color(0xCC14162B), textStyle = MpType.Chip.copy(fontSize = 13.sp), contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), onClick = onClick)
+
+@Composable
+private fun SaveReadingPill(label: String, busy: Boolean, onClick: () -> Unit) =
+    ElectricLimePill(if (busy) "Saving…" else label, icon = Icons.Rounded.CheckCircle, glow = false, contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp), onClick = if (busy) null else onClick)
 
 @Composable
 private fun CameraPermissionCard(permanentlyDenied: Boolean, onRequest: () -> Unit, onOpenSettings: () -> Unit, onBack: () -> Unit) {

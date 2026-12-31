@@ -93,6 +93,23 @@ fun CameraHeightDialog(
     }
 }
 
+/** Explains what the AR service is before Google Play opens. */
+@Composable
+fun ArInstallDialog(onInstall: () -> Unit, onDecline: () -> Unit) {
+    Dialog(onDismissRequest = onDecline) {
+        DialogCard {
+            Text("Turn on camera AR", style = MpType.HeadlineItalic.copy(fontSize = 24.sp))
+            Text(
+                "This phone supports AR, which measures more exactly and lets you walk around. " +
+                    "It needs Google Play Services for AR, a free app from Google. Google Play will open to install or update it.",
+                style = MpType.Body,
+            )
+            ElectricLimePill("Install from Google Play", glow = false, modifier = Modifier.fillMaxWidth(), onClick = onInstall)
+            GlassPill("Not now, use Gyro mode", modifier = Modifier.fillMaxWidth(), onClick = onDecline)
+        }
+    }
+}
+
 /** 3D Box Fit: custom furniture size (L × W × H). */
 @Composable
 fun CustomBoxDialog(initial: BoxItem, unitSystem: UnitSystem, onDismiss: () -> Unit, onConfirm: (BoxItem) -> Unit) {

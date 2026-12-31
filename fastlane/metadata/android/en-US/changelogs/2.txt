@@ -1,0 +1,10 @@
+New in 1.1.0
+• Height mode: measure walls, doors and ceilings with the camera
+• Path & Area mode: add up many points, with the area
+• Name, save and share every measurement
+• Calibrate from a length you know
+• Type a room size to get a plan, no AR needed
+• Export plans as DXF (CAD) or CSV
+• Camera light button
+• Helps you install Google's AR service when your phone supports it
+• Samples are labelled and can be removed in one tap

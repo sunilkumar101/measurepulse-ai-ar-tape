@@ -59,7 +59,25 @@ class SpatialMeasureController(private val scope: CoroutineScope) {
         _frame.value = null
     }
 
-    private fun onFrame(f: EngineFrame) {
+    /** Height mode, second point: aim up the upright line instead of looking for a surface. */
+    private fun withUprightAim(f: EngineFrame): EngineFrame {
+        val s = _session.value
+        // Finished: looking up at the top is fine, so don't ask to tilt back down.
+        if (s.mode == MeasureMode.HEIGHT && !s.canAddPoint) return f.copy(hint = null)
+        val base = s.heightBase ?: return f
+        if (f.status != TrackingStatus.TRACKING || f.forward == Vec3.ZERO) return f
+        val top = SpatialMath.uprightPoint(base.position, f.up, f.cameraPosition, f.forward)
+            ?: return f.copy(reticle = null, hitSource = HitSource.NONE, hint = "Step back a little, then aim at the top")
+        return f.copy(
+            reticle = top,
+            reticleAccuracyM = SpatialMath.uprightAccuracy(base, top, f.up, f.cameraPosition),
+            hitSource = HitSource.UPRIGHT,
+            hint = null,
+        )
+    }
+
+    private fun onFrame(raw: EngineFrame) {
+        val f = withUprightAim(raw)
         val smoothed = smoother.smooth(f.reticle)
         if (smoothed != null) sampler.add(f.timestampMs, smoothed, f.reticleAccuracyM)
         if (f.anchoredPositions.isNotEmpty()) _session.value = _session.value.withAnchoredPositions(f.anchoredPositions)
@@ -81,6 +99,8 @@ class SpatialMeasureController(private val scope: CoroutineScope) {
         )
         engine?.anchorPoint(point.id, point.position)
         _session.value = s.add(point)
+        // The next height point is found a different way: don't blend it with floor samples.
+        if (s.mode == MeasureMode.HEIGHT) sampler.clear()
         liveJitter.reset()
         return LockResult.Locked(point)
     }

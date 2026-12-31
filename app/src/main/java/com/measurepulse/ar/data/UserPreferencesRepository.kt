@@ -6,10 +6,12 @@ import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.measurepulse.ar.data.ar.TapeCalibration
 import com.measurepulse.ar.domain.math.FractionPrecision
 import com.measurepulse.ar.domain.math.UnitSystem
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.util.Locale
 import javax.inject.Inject
@@ -33,6 +35,12 @@ data class UserPreferences(
     val lastMeasurementLabel: String? = null,
     /** Last saved spirit-level reading text (widgets can't stream sensors). */
     val lastLevelText: String? = null,
+    /** Known-length correction for ARCore distances (1.0 = as ARCore reports them). */
+    val arScale: Double = 1.0,
+    /** Ceiling height the user measured or typed last; null = never. */
+    val ceilingM: Double? = null,
+    /** The user chose to go on without installing Google Play Services for AR. */
+    val arInstallDeclined: Boolean = false,
 )
 
 @Singleton
@@ -50,6 +58,10 @@ class UserPreferencesRepository @Inject constructor(
         val LAST_MEASUREMENT = doublePreferencesKey("last_measurement_m")
         val LAST_MEASUREMENT_LABEL = stringPreferencesKey("last_measurement_label")
         val LAST_LEVEL = stringPreferencesKey("last_level_text")
+        val AR_SCALE = doublePreferencesKey("ar_scale")
+        val CEILING = doublePreferencesKey("ceiling_m")
+        val AR_INSTALL_DECLINED = booleanPreferencesKey("ar_install_declined")
+        val SAMPLES_OFFERED = booleanPreferencesKey("samples_offered")
     }
 
     /** US, Liberia and Myanmar default to imperial; everyone else to metric. */
@@ -72,6 +84,9 @@ class UserPreferencesRepository @Inject constructor(
             lastMeasurementM = p[Keys.LAST_MEASUREMENT],
             lastMeasurementLabel = p[Keys.LAST_MEASUREMENT_LABEL],
             lastLevelText = p[Keys.LAST_LEVEL],
+            arScale = p[Keys.AR_SCALE] ?: 1.0,
+            ceilingM = p[Keys.CEILING],
+            arInstallDeclined = p[Keys.AR_INSTALL_DECLINED] ?: false,
         )
     }
 
@@ -101,6 +116,24 @@ class UserPreferencesRepository @Inject constructor(
 
     suspend fun setLastLevel(text: String) {
         context.dataStore.edit { it[Keys.LAST_LEVEL] = text }
+    }
+
+    suspend fun setArScale(scale: Double) {
+        context.dataStore.edit { it[Keys.AR_SCALE] = scale.coerceIn(TapeCalibration.AR_SCALE_RANGE) }
+    }
+
+    suspend fun setCeiling(meters: Double) {
+        context.dataStore.edit { it[Keys.CEILING] = meters }
+    }
+
+    suspend fun setArInstallDeclined() {
+        context.dataStore.edit { it[Keys.AR_INSTALL_DECLINED] = true }
+    }
+
+    suspend fun samplesOffered(): Boolean = context.dataStore.data.first()[Keys.SAMPLES_OFFERED] ?: false
+
+    suspend fun setSamplesOffered() {
+        context.dataStore.edit { it[Keys.SAMPLES_OFFERED] = true }
     }
 
     suspend fun setFractionPrecision(precision: FractionPrecision) {

@@ -48,6 +48,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DoorFront
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.FormatPaint
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Height
@@ -60,8 +61,6 @@ import androidx.compose.material.icons.rounded.Tv
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material.icons.rounded.Window
 import androidx.compose.material3.Icon
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -86,18 +85,11 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.TextFieldValue
-import androidx.compose.ui.text.TextRange
-import androidx.compose.ui.focus.FocusRequester
-import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
@@ -109,6 +101,10 @@ import com.measurepulse.ar.domain.math.DimensionFormatter
 import com.measurepulse.ar.domain.math.FractionPrecision
 import com.measurepulse.ar.domain.math.UnitSystem
 import com.measurepulse.ar.ui.components.ElectricLimePill
+import com.measurepulse.ar.ui.components.GlassDialog
+import com.measurepulse.ar.ui.components.LengthDialog
+import com.measurepulse.ar.ui.components.RenameDialog
+import com.measurepulse.ar.data.export.PlanFileType
 import com.measurepulse.ar.ui.components.FilterChipPill
 import com.measurepulse.ar.ui.components.FloatingGlassCtaBar
 import com.measurepulse.ar.ui.components.GlassCircleButton
@@ -151,11 +147,13 @@ fun RoomBlueprintDetailsScreen(
     val system = prefs.unitSystem
     var toast by remember { mutableStateOf<String?>(null) }
     var lengthDialog by remember { mutableStateOf<LengthEdit?>(null) }
+    var showExport by remember { mutableStateOf(false) }
+    var renaming by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { e ->
             when (e) {
-                is BlueprintEvent.Share -> runCatching { context.startActivity(e.intent) }.onFailure { toast = "No app available to share the PDF" }
+                is BlueprintEvent.Share -> runCatching { context.startActivity(e.intent) }.onFailure { toast = "No app available to share this file" }
                 is BlueprintEvent.Message -> toast = e.text
             }
         }
@@ -232,7 +230,7 @@ fun RoomBlueprintDetailsScreen(
                 if (s.isFavorite) "Unpin room" else "Pin room", viewModel::toggleFavorite,
                 iconTint = MpColors.ElectricLime,
             )
-            GlassCircleButton(Icons.Rounded.IosShare, "Share PDF blueprint", viewModel::exportPdf)
+            GlassCircleButton(Icons.Rounded.IosShare, "Export or share this plan", { showExport = true })
         }
 
         // ---------- Sliding frosted glass sheet ----------
@@ -262,7 +260,7 @@ fun RoomBlueprintDetailsScreen(
                 Box(Modifier.fillMaxWidth().padding(top = 10.dp, bottom = 14.dp), contentAlignment = Alignment.Center) {
                     Box(Modifier.width(44.dp).height(5.dp).clip(CircleShape).background(Color.White.copy(alpha = 0.25f)))
                 }
-                SheetHeader(s, p, system)
+                SheetHeader(s, p, system) { renaming = true }
                 Spacer(Modifier.height(14.dp))
                 // All three tabs stay fully visible on a 360 dp phone.
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -312,6 +310,13 @@ fun RoomBlueprintDetailsScreen(
         }
     }
 
+    if (renaming) RenameDialog(s.title, onDismiss = { renaming = false }) { viewModel.rename(it); renaming = false }
+    if (showExport) ExportDialog(
+        onDismiss = { showExport = false },
+        onPdf = { showExport = false; viewModel.exportPdf() },
+        onFile = { showExport = false; viewModel.exportFile(it) },
+    )
+
     lengthDialog?.let { edit ->
         LengthDialog(
             title = when (edit) { is LengthEdit.Wall -> "Wall ${wallName(edit.index, p!!.corners.size)} length"; is LengthEdit.Ceiling -> "Ceiling height" },
@@ -325,6 +330,32 @@ fun RoomBlueprintDetailsScreen(
                 lengthDialog = null
             },
         )
+    }
+}
+
+/** Pick a file type: PDF to print, DXF for CAD programs, CSV for a spreadsheet. */
+@Composable
+private fun ExportDialog(onDismiss: () -> Unit, onPdf: () -> Unit, onFile: (PlanFileType) -> Unit) {
+    GlassDialog("Export this plan", onDismiss) {
+        ExportRow(Icons.Rounded.PictureAsPdf, "PDF blueprint", "Scaled A4 pages to print or send", onPdf)
+        ExportRow(Icons.Rounded.Architecture, "DXF drawing", "Opens in AutoCAD and other CAD programs") { onFile(PlanFileType.DXF) }
+        ExportRow(Icons.Rounded.GridView, "CSV table", "Walls and areas for Excel or Sheets") { onFile(PlanFileType.CSV) }
+    }
+}
+
+@Composable
+private fun ExportRow(icon: ImageVector, title: String, body: String, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(CardFill)
+            .glassClickable(rememberPressInteraction(), title, onClick).padding(14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(icon, null, tint = MpColors.ElectricLime, modifier = Modifier.size(24.dp))
+        Spacer(Modifier.width(14.dp))
+        Column {
+            Text(title, style = MpType.Chip.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold), color = MpColors.TextPrimary)
+            Text(body, style = MpType.Body.copy(fontSize = 12.sp), color = MpColors.IceWhite)
+        }
     }
 }
 
@@ -398,7 +429,7 @@ private fun DimPill(text: String, modifier: Modifier) {
 // ---------------------------------------------------------------- sheet header
 
 @Composable
-private fun SheetHeader(s: RoomScanEntity, p: FloorPlan, system: UnitSystem) {
+private fun SheetHeader(s: RoomScanEntity, p: FloorPlan, system: UnitSystem, onRename: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         // Stacked corner thumbnails
         Box(Modifier.width((26 * minOf(p.corners.size, 4) + 10).dp).height(34.dp)) {
@@ -435,8 +466,9 @@ private fun SheetHeader(s: RoomScanEntity, p: FloorPlan, system: UnitSystem) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Text(s.title, style = MpType.HeadlineItalic.copy(fontSize = 22.sp, lineHeight = 27.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Normal, fontWeight = FontWeight.Bold), maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
         Spacer(Modifier.width(8.dp))
+        GlassCircleButton(Icons.Rounded.Edit, "Rename", onRename, size = 34.dp)
         Text(
-            s.category.name.replace('_', ' '),
+            if (s.isSample) "SAMPLE" else "FLOOR PLAN",
             style = MpType.LabelSpatial.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold), color = MpColors.ElectricLime,
             modifier = Modifier.clip(CircleShape).background(MpColors.ElectricLime.copy(alpha = 0.16f)).padding(horizontal = 9.dp, vertical = 4.dp),
         )
@@ -732,64 +764,4 @@ private fun AskAiCard(onClick: () -> Unit) {
             ElectricLimePill("Ask", glow = false, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 9.dp))
         }
     }
-}
-
-// ---------------------------------------------------------------- dialog
-
-/** Wall length / ceiling input. Metric: meters ("5.4", "540 cm"). Imperial: feet-inches ("17' 8 5/8\""). */
-@Composable
-private fun LengthDialog(title: String, initialM: Double, system: UnitSystem, onDismiss: () -> Unit, onConfirm: (Double) -> Unit) {
-    val initial = if (system == UnitSystem.METRIC) String.format(Locale.US, "%.2f", initialM)
-    else DimensionFormatter.formatFeetInches(initialM, FractionPrecision.EIGHTH).replace(DimensionFormatter.NBSP, ' ')
-    // Focused with everything selected, so typing a new value replaces the old one.
-    var field by remember { mutableStateOf(TextFieldValue(initial, TextRange(0, initial.length))) }
-    val focus = remember { FocusRequester() }
-    LaunchedEffect(Unit) { focus.requestFocus() }
-    val text = field.text
-    val parsed = parseLength(text, system)
-    Dialog(onDismissRequest = onDismiss) {
-        SmokedFrostedGlassCard(Modifier.fillMaxWidth(), tint = MpColors.TwilightHorizon.copy(alpha = 0.97f)) {
-            Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                Text(title, style = MpType.HeadlineItalic.copy(fontSize = 22.sp))
-                OutlinedTextField(
-                    value = field, onValueChange = { field = it }, singleLine = true,
-                    label = { Text(if (system == UnitSystem.METRIC) "Meters (or 540 cm)" else "Feet & inches, e.g. 17' 8 5/8\"") },
-                    textStyle = MpType.MetricDisplay.copy(fontSize = 22.sp),
-                    keyboardOptions = KeyboardOptions(keyboardType = if (system == UnitSystem.METRIC) KeyboardType.Decimal else KeyboardType.Text),
-                    isError = parsed == null,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = MpColors.ElectricLime, unfocusedBorderColor = MpColors.GlassRim,
-                        focusedLabelColor = MpColors.ElectricLime, cursorColor = MpColors.ElectricLime,
-                        focusedTextColor = MpColors.TextPrimary, unfocusedTextColor = MpColors.TextPrimary,
-                    ),
-                    modifier = Modifier.fillMaxWidth().focusRequester(focus),
-                )
-                Text(
-                    parsed?.let { "= " + DimensionFormatter.formatLength(it, if (system == UnitSystem.METRIC) UnitSystem.IMPERIAL else UnitSystem.METRIC, FractionPrecision.EIGHTH) }
-                        ?: "Enter a length",
-                    style = MpType.MetricSmall.copy(fontSize = 12.sp), color = if (parsed == null) MpColors.Alert else MpColors.IceWhite,
-                )
-                Row(Modifier.fillMaxWidth()) {
-                    Spacer(Modifier.weight(1f))
-                    GlassPill("Cancel", onClick = onDismiss)
-                    Spacer(Modifier.width(8.dp))
-                    ElectricLimePill("Apply", glow = false, onClick = { parsed?.let(onConfirm) })
-                }
-            }
-        }
-    }
-}
-
-private fun parseLength(text: String, system: UnitSystem): Double? {
-    val t = text.trim().lowercase(Locale.US)
-    if (t.isEmpty()) return null
-    val metric = when {
-        t.endsWith("cm") -> t.removeSuffix("cm").trim().toDoubleOrNull()?.div(100)
-        t.endsWith("mm") -> t.removeSuffix("mm").trim().toDoubleOrNull()?.div(1000)
-        t.endsWith("m") -> t.removeSuffix("m").trim().toDoubleOrNull()
-        else -> null
-    }
-    val value = metric ?: if (system == UnitSystem.METRIC) t.replace(',', '.').toDoubleOrNull()
-    else t.toDoubleOrNull()?.let { it * DimensionFormatter.METERS_PER_FOOT } ?: DimensionFormatter.parseFeetInches(text)
-    return value?.takeIf { it in 0.1..50.0 }
 }
